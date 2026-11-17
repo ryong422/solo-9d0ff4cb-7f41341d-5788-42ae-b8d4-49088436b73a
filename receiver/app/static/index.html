@@ -9,48 +9,143 @@
   header { background: #3e4c59; color: #fff; padding: 14px 24px; }
   header h1 { font-size: 18px; margin: 0; }
   header p { margin: 4px 0 0; font-size: 12px; color: #cbd2d9; }
-  main { max-width: 980px; margin: 20px auto; padding: 0 16px; }
+  main { max-width: 1080px; margin: 20px auto; padding: 0 16px; }
   .card { background: #fff; border: 1px solid #e4e7eb; border-radius: 8px; padding: 16px 20px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 12px; }
+  label { font-size: 13px; color: #52606d; display: block; margin-bottom: 10px; }
+  input[type=text], input[type=number], select, textarea {
+    width: 100%; padding: 7px 9px; border: 1px solid #cbd2d9; border-radius: 6px;
+    font-size: 14px; margin-top: 3px; font-family: inherit;
+  }
+  textarea { min-height: 56px; resize: vertical; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .row > label { flex: 1; min-width: 140px; }
+  button { background: #0967d2; color: #fff; border: 0; border-radius: 6px; padding: 8px 16px; font-size: 14px; cursor: pointer; }
+  button:hover { filter: brightness(1.08); }
+  #msg { margin-top: 10px; font-size: 13px; padding: 8px 10px; border-radius: 6px; display: none; }
+  #msg.ok { display: block; background: #e3f2e9; color: #1c7c43; }
+  #msg.err { display: block; background: #fdecea; color: #c0392b; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #eef1f4; }
-  th { color: #7b8794; font-weight: 600; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #eef1f4; vertical-align: top; }
+  th { color: #7b8794; font-weight: 600; white-space: nowrap; }
   code { background: #eef1f4; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
   .muted { color: #9aa5b1; font-size: 12px; }
+  .badge { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 12px; background: #e4e7eb; color: #52606d; }
+  .badge.cur { background: #d9f2e3; color: #1c7c43; }
+  .version-line { font-size: 12px; padding: 2px 0; }
+  .version-line.original { color: #52606d; }
+  .reason { color: #b44d12; }
 </style>
 </head>
 <body>
 <header>
   <h1>审计接收端 · 回执台账</h1>
-  <p>相同「环境+发布号」的同内容重试只记一次；内容不同返回 409 冲突。本页每 3 秒自动刷新。</p>
+  <p>原回执永久留存；更正只能追加新版本，需填写新结果、原因与所见版本。同版本同内容的重试只生成一版，竞争的不同更正只有一项生效。本页每 3 秒刷新。</p>
 </header>
 <main>
   <section class="card">
-    <p class="muted">
-      接口：<code>POST /api/receipts</code>（body 可带 <code>"simulate":"lose_response"</code> 模拟入库后丢响应，
-      或 <code>"slow"</code> 模拟慢回执）· <code>GET /api/receipts?env=...&amp;release_no=...</code> 查询回执
+    <h2>更正部署结果（追加版本）</h2>
+    <form id="corr">
+      <div class="row">
+        <label>环境<input type="text" id="c-env" placeholder="如 prod" required maxlength="64"></label>
+        <label>发布号<input type="text" id="c-release" placeholder="如 R2026-001" required maxlength="64"></label>
+        <label>所见版本
+          <input type="number" id="c-seen" min="1" step="1" value="1" required>
+        </label>
+        <label>新结果
+          <select id="c-result">
+            <option value="success">成功</option>
+            <option value="failed">失败</option>
+            <option value="rolled_back">已回滚</option>
+          </select>
+        </label>
+      </div>
+      <label>更正原因<textarea id="c-reason" placeholder="说明为何更正（必填，最多 500 字）" required maxlength="500"></textarea></label>
+      <button type="submit">提交更正</button>
+      <div id="msg"></div>
+    </form>
+    <p class="muted" style="margin-bottom:0">
+      接口：<code>POST /api/receipts/corrections</code> · 更正前的回执仍可通过
+      <code>GET /api/receipts/{id}/versions</code> 查看
     </p>
+  </section>
+
+  <section class="card">
+    <h2>已入账回执</h2>
     <table>
-      <thead><tr><th>ID</th><th>环境</th><th>发布号</th><th>结果</th><th>入账时间 (UTC)</th></tr></thead>
+      <thead>
+        <tr><th>ID</th><th>环境</th><th>发布号</th><th>当前结果</th><th>当前版本</th><th>版本历史（原回执在最上）</th><th>最近更新 (UTC)</th></tr>
+      </thead>
       <tbody id="rows"></tbody>
     </table>
   </section>
 </main>
 <script>
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function showMsg(text, ok) {
+  const el = document.getElementById("msg");
+  el.textContent = text;
+  el.className = ok ? "ok" : "err";
+}
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  let data = {};
+  try { data = await r.json(); } catch (e) {}
+  return { status: r.status, data };
+}
+function versionHtml(v, currentVersion) {
+  const tag = v.version === 1
+    ? '<span class="badge">原回执 v1</span>'
+    : '<span class="badge' + (v.version === currentVersion ? ' cur' : '') + '">v' + v.version + '</span>';
+  const reason = v.reason ? ' <span class="reason">原因：' + esc(v.reason) + '</span>' : '';
+  const base = v.version > 1 ? ' <span class="muted">基于 v' + v.base_version + ' 更正</span>' : '';
+  return '<div class="version-line' + (v.version === 1 ? ' original' : '') + '">' + tag +
+    ' <b>' + esc(v.result) + '</b>' + base + reason +
+    ' <span class="muted">' + esc(v.created_at) + '</span></div>';
+}
 async function load() {
-  const r = await fetch("/api/receipts");
-  const data = await r.json();
+  const { data } = await api("/api/receipts");
   const tbody = document.getElementById("rows");
   tbody.innerHTML = "";
   for (const n of (data.items || [])) {
+    const versions = n.versions || [];
     const tr = document.createElement("tr");
     tr.innerHTML = "<td>" + n.id + "</td><td>" + esc(n.env) + "</td><td>" + esc(n.release_no) +
-      "</td><td>" + esc(n.result) + "</td><td class='muted'>" + esc(n.received_at) + "</td>";
+      "</td><td><b>" + esc(n.current_result ?? n.result) + "</b></td>" +
+      "<td>v" + esc(n.current_version ?? 1) + "</td>" +
+      "<td>" + versions.map(v => versionHtml(v, n.current_version)).join("") + "</td>" +
+      "<td class='muted'>" + esc(n.current_at || n.received_at) + "</td>";
     tbody.appendChild(tr);
   }
 }
 load();
 setInterval(load, 3000);
+
+document.getElementById("corr").onsubmit = async (e) => {
+  e.preventDefault();
+  const body = {
+    env: document.getElementById("c-env").value,
+    release_no: document.getElementById("c-release").value,
+    result: document.getElementById("c-result").value,
+    reason: document.getElementById("c-reason").value,
+    seen_version: Number(document.getElementById("c-seen").value),
+  };
+  const res = await api("/api/receipts/corrections", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (res.status === 409) {
+    showMsg("未生效：" + (res.data.detail || "版本冲突") +
+            "（当前 v" + (res.data.current_version ?? "?") + "，" + (res.data.current_result || "") + "）", false);
+  } else if (res.status >= 400) {
+    showMsg("更正失败：" + (res.data.detail || res.status) +
+            (res.data.current_version ? "（当前 v" + res.data.current_version + "）" : ""), false);
+  } else {
+    showMsg("更正已入账为 v" + res.data.current_version + "：" +
+            (res.data.deduplicated ? "同内容重试，未重复追加版本；" : "") +
+            "当前结果 " + (res.data.current_result || ""), true);
+  }
+  load();
+};
 </script>
 </body>
 </html>

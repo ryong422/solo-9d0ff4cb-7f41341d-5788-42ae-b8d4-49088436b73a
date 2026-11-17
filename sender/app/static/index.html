@@ -42,6 +42,7 @@
 <header>
   <h1>发布值班台 · 部署完成通知（发送端）</h1>
   <p>仅凭接收端回执确认送达；丢回执 / 接收端不可达 / 本端重启后保持「待核」，可核对补账，绝不虚报成功。
+     接收端更正后，「核对」显示其最新结果与版本；已核实的版本不会被迟到的旧响应或超时倒退。
      接收端台账：<a href="http://localhost:8001" target="_blank">http://localhost:8001</a></p>
 </header>
 <main>
@@ -71,11 +72,11 @@
     <div class="toolbar">
       <h2 style="margin:0;flex:1">通知记录</h2>
       <button class="ghost small" id="btn-refresh">刷新</button>
-      <button class="ghost small" id="btn-reconcile-all">核对全部待核</button>
+      <button class="ghost small" id="btn-reconcile-all">核对全部（同步更正）</button>
     </div>
     <table>
       <thead>
-        <tr><th>ID</th><th>环境</th><th>发布号</th><th>结果</th><th>状态</th><th>尝试</th><th>回执</th><th>最近错误</th><th>更新时间 (UTC)</th><th>操作</th></tr>
+        <tr><th>ID</th><th>环境</th><th>发布号</th><th>已报结果</th><th>接收端最新结果</th><th>核实版本</th><th>状态</th><th>尝试</th><th>回执</th><th>最近错误</th><th>更新时间 (UTC)</th><th>操作</th></tr>
       </thead>
       <tbody id="rows"></tbody>
     </table>
@@ -99,7 +100,12 @@ function showMsg(text, ok) {
 
 function report(d) {
   if (!d || !d.status) { showMsg("操作失败", false); return; }
-  if (d.status === "ACKED") showMsg("已确认送达（回执 #" + (d.receipt_id ?? "?") + "）", true);
+  if (d.status === "ACKED") {
+    const v = d.verified_version || d.latest_version;
+    showMsg((d.note ? d.note + "；" : "") +
+            "已确认送达（回执 #" + (d.receipt_id ?? "?") + "）" +
+            (v ? "；接收端最新结果：" + (d.verified_result || d.latest_result) + " v" + v : ""), true);
+  }
   else if (d.status === "CONFLICT") showMsg("冲突：" + (d.last_error || "内容不一致"), false);
   else if (d.status === "UNCERTAIN") showMsg("未拿到回执，状态=待核：" + (d.last_error || ""), false);
   else showMsg((d.note ? d.note + "；" : "") + "当前状态：" + (STATUS_LABEL[d.status] || d.status), true);
@@ -112,9 +118,16 @@ async function load() {
   for (const n of (data.items || [])) {
     const tr = document.createElement("tr");
     const receipt = n.receipt_id ? "#" + n.receipt_id : "—";
+    const version = n.verified_version ? "v" + n.verified_version : "—";
+    const latest = n.latest_result || n.result;
+    const latestHtml = (n.verified_version
+      ? "<b>" + esc(latest) + "</b>"
+      : '<span class="muted">未核实</span>');
     tr.innerHTML =
       "<td>" + n.id + "</td><td>" + esc(n.env) + "</td><td>" + esc(n.release_no) + "</td>" +
       "<td>" + esc(n.result) + "</td>" +
+      "<td>" + latestHtml + "</td>" +
+      "<td>" + version + "</td>" +
       '<td><span class="badge b-' + n.status + '">' + (STATUS_LABEL[n.status] || n.status) + "</span></td>" +
       "<td>" + n.attempt_count + "</td><td>" + receipt + "</td>" +
       '<td class="err-text">' + esc(n.last_error || "") + "</td>" +
